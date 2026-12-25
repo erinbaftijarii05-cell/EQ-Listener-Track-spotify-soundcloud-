@@ -1,0 +1,60 @@
+# A second way to build the iPhone app, for when GitHub has no free Mac (.github/workflows/ios.yml is the first).
+# Runs only when someone presses "Start new build" on codemagic.io, so it doesn't use up the free minutes.
+# EQPlayer.ipa appears under Artifacts only if playback, the EQ and saving work on an iPhone simulator. If the
+# simulator can't run at all, the app is there as EQPlayer-not-tested.ipa.
+workflows:
+  iphone-app:
+    name: iPhone app
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 16.4
+      vars:
+        APP_VERSION: "25"     # keep in step with the GitHub build number, so SideStore sees later builds as newer
+    scripts:
+      - name: Generate Xcode project
+        script: |
+          set -e
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp
+          cd ios && /tmp/xcodegen/bin/xcodegen generate
+      - name: Build the app
+        script: |
+          xcodebuild -project ios/EQPlayer.xcodeproj -scheme EQPlayer -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            MARKETING_VERSION=1.0.$APP_VERSION CURRENT_PROJECT_VERSION=$APP_VERSION \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > app.log 2>&1 \
+            || { grep -E "error:" app.log | sort -u | head -30; tail -n 20 app.log; echo "RESULT: the app did not build"; exit 1; }
+          mkdir Payload && cp -R build/Build/Products/Release-iphoneos/EQPlayer.app Payload/ && zip -qry untested.zip Payload
+      - name: Build for the simulator
+        script: bash ios/test.sh build
+      - name: Check the sound
+        script: |
+          #!/bin/bash
+          # Build machines don't always have a sound output, so add a silent one.
+          if ! system_profiler SPAudioDataType | grep -q "Output Channels"; then
+            echo "No sound output on this Mac: adding a silent one"
+            brew install --cask blackhole-2ch 2>&1 | tail -n 3
+            sudo -n killall coreaudiod; sleep 5
+          fi
+          bash ios/test.sh sound
+      - name: Playback, EQ and saving
+        ignore_failure: true
+        script: bash ios/test.sh unit
+      - name: Using the app like a person
+        ignore_failure: true
+        script: bash ios/test.sh ui
+      - name: Result
+        script: |
+          #!/bin/bash
+          if bash ios/test.sh result; then
+            mv untested.zip EQPlayer.ipa; echo "RESULT: EQPlayer.ipa is ready."
+          elif [ "$(cat /tmp/eqp/unit)" = "failed" ]; then
+            echo "RESULT: a playback test failed."; exit 1
+          else
+            mv untested.zip EQPlayer-not-tested.ipa; echo "RESULT: the app built, but this Mac could not run the tests."; exit 1
+          fi
+    artifacts:
+      - EQPlayer*.ipa
+      - "*.log"
+      - /tmp/eqp-shots/*.png
