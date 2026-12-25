@@ -1,0 +1,115 @@
+import XCTest
+
+/// Opens the website on an iPhone simulator. The page plays by itself after one tap (auto.js) and says in /tmp/webt/step
+/// what it waits for: the Home button, a locked phone, or being opened again.
+final class WebTests: XCTestCase {
+    private let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari"), home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    private let dir = URL(fileURLWithPath: "/tmp/webt")
+
+    private func shot(_ name: String) { try? XCUIScreen.main.screenshot().pngRepresentation.write(to: dir.appendingPathComponent(name + ".png")) }
+    private func step() -> String { (try? String(contentsOf: dir.appendingPathComponent("step"), encoding: .utf8)) ?? "" }
+    private func forget() { try? FileManager.default.removeItem(at: dir.appendingPathComponent("step")) }
+    @discardableResult private func reach(_ s: String, _ secs: Double) -> Bool {
+        let end = Date().addingTimeInterval(secs)
+        while Date() < end { if step() == s { return true }; usleep(300_000) }
+        return false
+    }
+    private func any(_ app: XCUIApplication, _ label: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] %@", label)).firstMatch }
+    /// A button of Safari's own bar. The page has buttons and words with the same names.
+    private func bar(_ label: String) -> XCUIElement? {
+        let h = safari.frame.height
+        return safari.buttons.matching(NSPredicate(format: "label ==[c] %@", label)).allElementsBoundByIndex.last { $0.frame.midY > h - 110 || $0.frame.midY < 70 }
+    }
+    /// What can be tapped right now. Read from one description of the screen, because things may be moving.
+    private func list(_ what: String) {
+        let all = safari.debugDescription.split(separator: "\n").filter { $0.contains("label: '") && ($0.contains("Button,") || $0.contains("Cell,")) }
+        print("[look] " + what + ": " + all.suffix(30).map { ($0.components(separatedBy: "label: '").last ?? "").prefix(28) }.joined(separator: " | "))
+    }
+    /// Something to tap in Safari's own menus: never just words, the page has the same ones.
+    private func item(_ label: String) -> XCUIElement { safari.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] %@ AND elementType != 48", label)).firstMatch }
+    private func wait(_ labels: [String], _ secs: Double) -> XCUIElement? {
+        let end = Date().addingTimeInterval(secs)
+        while Date() < end { for l in labels { let e = item(l); if e.exists && e.isHittable { return e } }; usleep(400_000) }
+        return nil
+    }
+    private func open(_ url: String) {
+        safari.launch()
+        for l in ["Continue", "Not Now", "Close"] { let e = any(safari, l); if e.waitForExistence(timeout: 2) && e.isHittable { e.tap() } }          // the page has a "Close" too, out of sight
+        XCUIDevice.shared.system.open(URL(string: url)!)
+        sleep(4)
+    }
+    /// Goes to the Home Screen page with this icon. Right after leaving an app the icons can't be tapped yet.
+    private func find(_ icon: XCUIElement) -> Bool {
+        for n in 0..<6 {
+            if n == 1 || n == 2 { home.swipeLeft() } else if n > 2 { home.swipeRight() }
+            for _ in 0..<8 { if icon.exists && icon.isHittable { return true }; usleep(500_000) }
+        }
+        return false
+    }
+    private func lock() {
+        let s = NSSelectorFromString("pressLockButton")
+        if XCUIDevice.shared.responds(to: s) { XCUIDevice.shared.perform(s) } else { XCUIDevice.shared.press(.home) }
+    }
+
+    /// Everything the page asks for, in whichever app it's open.
+    private func follow(_ app: XCUIApplication?, _ name: String, back: () -> Void) {
+        XCTAssertTrue(reach("START", 60), "the page isn't ready: " + step())
+        sleep(2); shot(name + "-start")
+        for _ in 0..<5 {          // a tap can come before the page takes any
+            (app ?? home).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if reach("RUNNING", 6) || step() != "START" { break }
+        }
+        XCTAssertTrue(reach("HOME", 240), "didn't come to HOME: " + step())
+        shot(name + "-playing")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(reach("BACK", 120), "didn't get through HOME: " + step())
+        shot(name + "-home")
+        back()
+        XCTAssertTrue(reach("LOCK", 120), "didn't come to LOCK: " + step())
+        lock(); sleep(2); shot(name + "-locked")
+        XCTAssertTrue(reach("BACK2", 120), "didn't get through LOCK: " + step())
+        lock(); sleep(1); shot(name + "-lockscreen")
+        XCUIDevice.shared.press(.home); sleep(1); XCUIDevice.shared.press(.home); sleep(1)
+        back()
+        XCTAssertTrue(reach("DONE", 120), "didn't finish: " + step())
+        shot(name + "-end")
+    }
+
+    func test1Look() {
+        open("http://localhost:8099/")
+        shot("look-home")
+    }
+    func test2Safari() {
+        forget()
+        for _ in 0..<3 { open("http://localhost:8099/?auto"); if reach("START", 60) { break } }          // a slow Mac can lose the address
+        follow(safari, "safari") { safari.activate() }
+    }
+    /// Safari's Share > Add to Home Screen, then the same from its icon.
+    func test3HomeScreen() {
+        forget(); open("http://localhost:8099/")
+        guard let menu = bar("Share") ?? bar("More") ?? bar("Page Menu") else { list("no menu"); return XCTFail("no menu in Safari's bar") }
+        let direct = menu.label == "Share"; menu.tap()
+        if !direct { guard let s = wait(["Share"], 10) else { list("no Share"); return XCTFail("no Share") }; s.tap() }
+        guard var add = wait(["Add to Home Screen", "View More", "Edit Actions…"], 40) else { shot("add-none"); list("no share sheet"); return XCTFail("the share sheet didn't open") }
+        shot("add-sheet")
+        for _ in 0..<5 where add.label.lowercased() != "add to home screen" {
+            add.tap(); sleep(2)
+            if let a = wait(["Add to Home Screen"], 6) { add = a; break }
+            safari.swipeUp(); sleep(1)
+            if let a = wait(["Add to Home Screen", "View More", "Edit Actions…"], 4) { add = a }
+        }
+        shot("add-list"); list("the share sheet")
+        XCTAssertEqual(add.label.lowercased(), "add to home screen"); add.tap(); sleep(3); shot("add-name"); list("adding it")
+        guard let ok = wait(["Add"], 15) else { return XCTFail("no Add button") }
+        for _ in 0..<120 where !ok.isEnabled { usleep(500_000) }          // grey until Safari has read the page's name and icon
+        shot("add-ready"); XCTAssertTrue(ok.isEnabled, "Add stays grey"); ok.tap()
+        sleep(3); XCUIDevice.shared.press(.home); sleep(2)
+        let icon = home.icons["EQ Player"].firstMatch
+        let there = find(icon)
+        shot("add-icon"); XCTAssertTrue(there, "no icon"); forget(); icon.tap()          // Safari's page has left its own START
+        follow(nil, "app") {
+            XCUIDevice.shared.press(.home); sleep(1)
+            XCTAssertTrue(find(icon), "the icon is gone"); icon.tap()
+        }
+    }
+}

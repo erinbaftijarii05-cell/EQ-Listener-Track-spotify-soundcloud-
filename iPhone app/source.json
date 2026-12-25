@@ -1,0 +1,20 @@
+{
+  "name": "EQ Player",
+  "identifier": "com.eqplayer.source",
+  "apps": [{
+    "name": "EQ Player",
+    "bundleIdentifier": "com.eqplayer.app",
+    "developerName": "EQ Player",
+    "localizedDescription": "Music player with an 8-band EQ for YouTube and SoundCloud.",
+    "iconURL": "https://raw.githubusercontent.com/blert198012/eq-player/main/icon.png",
+    "versions": [{
+      "version": "1.0.43",
+      "buildVersion": "43",
+      "date": "2026-12-25T12:23:34Z",
+      "downloadURL": "https://github.com/blert198012/eq-player/releases/download/ios-latest/EQPlayer.ipa",
+      "size": 395159,
+      "minOSVersion": "15.0"
+    }]
+  }],
+  "news": []
+}
